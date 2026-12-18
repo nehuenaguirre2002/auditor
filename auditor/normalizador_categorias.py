@@ -131,21 +131,17 @@ def construir_diccionarios_categorias(
 
         nc1 = _resolver_rubro_maestro(str(r.get("norm_cat1") or ""))
         nc2 = str(r.get("norm_cat2") or "").strip()
+        # Las reglas basura o fuera del árbol no compiten con destinos válidos.
         if not nc1 or not nc2 or _es_categoria_basura_o_ambigua(nc1, nc2):
-            destino = None
-        else:
-            destino = (nc1, nc2)
-            arbol[nc1].add(nc2)
+            continue
 
-        destino_key = (
-            (slug_texto(destino[0]), slug_texto(destino[1]))
-            if destino is not None
-            else None
-        )
+        destino = (nc1, nc2)
+        arbol[nc1].add(nc2)
+        destino_key = (slug_texto(nc1), slug_texto(nc2))
         key_exacto = (rc1, rc2)
         key_fuzzy = (slug_texto(rc1), slug_texto(rc2))
-        destinos_exactos.setdefault(key_exacto, {})[destino_key] = destino or ("", "")
-        destinos_fuzzy.setdefault(key_fuzzy, {})[destino_key] = destino or ("", "")
+        destinos_exactos.setdefault(key_exacto, {})[destino_key] = destino
+        destinos_fuzzy.setdefault(key_fuzzy, {})[destino_key] = destino
 
     pares_ambiguos = {
         key for key, destinos in destinos_fuzzy.items() if len(destinos) != 1 or None in destinos
