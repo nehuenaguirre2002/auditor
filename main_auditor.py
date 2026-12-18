@@ -125,6 +125,17 @@ def ejecutar_auditoria_cloud() -> None:
                     "norm_cat2": nc2,
                     "presentacion": pres,
                     "unidad": unid,
+                    # Snapshot de la fuente leída para impedir guardar un resultado
+                    # calculado sobre una versión anterior si el scraper actualiza
+                    # la fila mientras Gemini está procesando el lote.
+                    "expected_source": {
+                        "nombre": it.get("nombre"),
+                        "marca": it.get("marca"),
+                        "cat1": it.get("cat1"),
+                        "cat2": it.get("cat2"),
+                        "url": it.get("url"),
+                        "tienda": it.get("tienda"),
+                    },
                 }
             )
 
