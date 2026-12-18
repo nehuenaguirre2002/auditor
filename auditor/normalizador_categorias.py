@@ -1,7 +1,7 @@
 import json
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, Field
@@ -12,6 +12,52 @@ from core.gemini_client import consultar_gemini
 from core.supabase_dual import guardar_reglas_categorias_maestro
 
 _MAPA_RUBROS_SLUG: Dict[str, str] = {slug_texto(r): r for r in RUBROS_MAESTROS}
+
+_RUBROS_ALIMENTARIOS_SLUG: Set[str] = {
+    slug_texto(r)
+    for r in (
+        "Almacén",
+        "Bebidas",
+        "Frescos y Lácteos",
+        "Carnicería y Pescadería",
+        "Frutas y Verduras",
+        "Panadería y Repostería",
+        "Congelados",
+    )
+}
+_TERMINOS_CUIDADO_ORIGEN = (
+    "cuidado personal",
+    "cuidado facial",
+    "cuidado corporal",
+    "cuidado de labios",
+    "cuidado del cabello",
+    "cuidado de la piel",
+    "dermocosmetica",
+    "perfumeria",
+    "higiene personal",
+    "cosmetica",
+    "maquillaje",
+)
+_TERMINOS_CUIDADO_PRODUCTO = (
+    "facial",
+    "labial",
+    "protector solar",
+    "hidratante facial",
+    "crema facial",
+    "limpiador facial",
+    "balsamo labial",
+    "shampoo",
+    "acondicionador",
+    "desodorante",
+    "antitranspirante",
+    "agua micelar",
+    "serum",
+    "spf",
+    "fps",
+    "maquillaje",
+    "mascara de pestanas",
+    "rimel",
+)
 
 
 class VeredictoBucketCat(BaseModel):
@@ -59,31 +105,62 @@ def construir_diccionarios_categorias(
     Dict[Tuple[str, str], Tuple[str, str]],
     Dict[Tuple[str, str], Tuple[str, str]],
     Dict[str, List[str]],
+    Set[Tuple[str, str]],
 ]:
-    exacto: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    fuzzy: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    """
+    Construye reglas de búsqueda sólo cuando el par de categorías crudas
+    tiene un único destino maestro, independientemente de raw_cat3.
+
+    Los productos de origen no traen raw_cat3. Si el maestro contiene dos
+    destinos distintos para el mismo par raw_cat1/raw_cat2, el par queda
+    bloqueado para resolución por regla y debe pasar por clasificación individual.
+    """
+    destinos_exactos: Dict[
+        Tuple[str, str], Dict[Tuple[str, str] | None, Tuple[str, str]]
+    ] = {}
+    destinos_fuzzy: Dict[
+        Tuple[str, str], Dict[Tuple[str, str] | None, Tuple[str, str]]
+    ] = {}
     arbol: Dict[str, set] = {r: set() for r in RUBROS_MAESTROS}
 
     for r in reglas_maestro:
-        nc1 = _resolver_rubro_maestro(str(r.get("norm_cat1") or ""))
-        nc2 = str(r.get("norm_cat2") or "").strip()
-        if not nc1 or not nc2 or _es_categoria_basura_o_ambigua(nc1, nc2):
-            continue
         rc1 = str(r.get("raw_cat1") or "").strip()
         rc2 = str(r.get("raw_cat2") or "").strip()
-        rc3 = str(r.get("raw_cat3") or "").strip()
+        if not rc1 or not rc2:
+            continue
 
+        nc1 = _resolver_rubro_maestro(str(r.get("norm_cat1") or ""))
+        nc2 = str(r.get("norm_cat2") or "").strip()
+        # Las reglas basura o fuera del árbol no compiten con destinos válidos.
+        if not nc1 or not nc2 or _es_categoria_basura_o_ambigua(nc1, nc2):
+            continue
+
+        destino = (nc1, nc2)
         arbol[nc1].add(nc2)
-        if not rc3:
-            exacto[(rc1, rc2)] = (nc1, rc2)
-            fuzzy[(slug_texto(rc1), slug_texto(rc2))] = (nc1, rc2)
-        else:
-            exacto.setdefault((rc1, rc2), (nc1, rc2))
-            fuzzy.setdefault((slug_texto(rc1), slug_texto(rc2)), (nc1, nc2))
+        destino_key = (slug_texto(nc1), slug_texto(nc2))
+        key_exacto = (rc1, rc2)
+        key_fuzzy = (slug_texto(rc1), slug_texto(rc2))
+        destinos_exactos.setdefault(key_exacto, {})[destino_key] = destino
+        destinos_fuzzy.setdefault(key_fuzzy, {})[destino_key] = destino
+
+    pares_ambiguos = {
+        key for key, destinos in destinos_fuzzy.items() if len(destinos) != 1 or None in destinos
+    }
+    exacto = {
+        key: next(iter(destinos.values()))
+        for key, destinos in destinos_exactos.items()
+        if len(destinos) == 1
+        and None not in destinos
+        and (slug_texto(key[0]), slug_texto(key[1])) not in pares_ambiguos
+    }
+    fuzzy = {
+        key: next(iter(destinos.values()))
+        for key, destinos in destinos_fuzzy.items()
+        if len(destinos) == 1 and None not in destinos
+    }
 
     arbol_ordenado = {k: sorted(v, key=lambda x: slug_texto(x)) for k, v in arbol.items()}
-    return exacto, fuzzy, arbol_ordenado
-
+    return exacto, fuzzy, arbol_ordenado, pares_ambiguos
 
 def _canonicalizar_subcat(c1: str, c2_raw: str, arbol: Dict[str, List[str]]) -> str:
     limpio = re.sub(r"\s+", " ", (c2_raw or "").strip())
@@ -121,28 +198,42 @@ def _es_categoria_basura_o_ambigua(c1: str, c2: str) -> bool:
     return s1 in CATEGORIAS_BASURA or s2 in CATEGORIAS_BASURA
 
 
-def _motivo_incoherencia_categoria(nombre: str, c1: str, c2: str) -> str:
-    """Detecta solo contradicciones producto-subcategoría de alta confianza."""
+def _motivo_incoherencia_categoria(
+    nombre: str,
+    c1: str,
+    c2: str,
+    raw_cat1: str = "",
+    raw_cat2: str = "",
+) -> str:
+    """Detecta contradicciones de alta confianza entre producto/origen y destino."""
     producto = slug_texto(nombre)
     rubro = slug_texto(c1)
     subcategoria = slug_texto(c2)
+    origen = slug_texto(f"{raw_cat1} {raw_cat2}")
+
+    origen_es_cuidado = any(term in origen for term in _TERMINOS_CUIDADO_ORIGEN)
+    producto_es_cuidado = any(term in producto for term in _TERMINOS_CUIDADO_PRODUCTO)
+    if rubro in _RUBROS_ALIMENTARIOS_SLUG and (origen_es_cuidado or producto_es_cuidado):
+        return "cuidado_personal_en_rubro_alimentario"
+
     if "aspiradora" in producto and rubro == slug_texto("Electro y Tecnología") and subcategoria in {
         slug_texto("Electrodomésticos de Cocina"), slug_texto("Electrodomésticos Cocina")
     }:
         return "aspiradora_en_electrodomesticos_de_cocina"
-    if (("trapo de piso" in producto or ("trapo" in producto and "piso" in producto))
+    if (
+        ("trapo de piso" in producto or ("trapo" in producto and "piso" in producto))
         and rubro == slug_texto("Limpieza")
-        and subcategoria == slug_texto("Limpieza de Baño")):
+        and subcategoria == slug_texto("Limpieza de Baño")
+    ):
         return "trapo_de_piso_en_limpieza_de_bano"
     return ""
-
 
 def normalizar_categorias_lote(
     filas: List[Dict[str, Any]],
     mapa_marcas: Dict[str, str],
     reglas_maestro: List[Dict[str, Any]],
 ) -> Tuple[Dict[str, Tuple[str, str]], Dict[str, Dict[str, int]], Dict[str, int]]:
-    exacto, fuzzy, arbol = construir_diccionarios_categorias(reglas_maestro)
+    exacto, fuzzy, arbol, pares_ambiguos = construir_diccionarios_categorias(reglas_maestro)
     mapa_ean_cats: Dict[str, Tuple[str, str]] = {}
     stats_tienda: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "basura_cat": 0})
     resumen = {"0_tokens": 0, "gemini_bloques": 0, "gemini_url_fila": 0, "reglas_guardadas": 0, "rechazadas_semantica": 0}
@@ -163,14 +254,32 @@ def normalizar_categorias_lote(
 
     for (rc1, rc2), items in grupos.items():
         fkey = (slug_texto(rc1), slug_texto(rc2))
-        if (rc1, rc2) in exacto:
+        if fkey in pares_ambiguos:
+            # Sin raw_cat3 no existe una regla determinista segura para este par.
+            filas_individuales.extend(items)
+        elif (rc1, rc2) in exacto:
             par = exacto[(rc1, rc2)]
-            for it in items:
-                mapa_ean_cats[it["ean"]] = par
-                resumen["0_tokens"] += 1
+            if any(
+                _motivo_incoherencia_categoria(
+                    str(it.get("nombre") or ""), par[0], par[1],
+                    str(it.get("cat1") or ""), str(it.get("cat2") or ""),
+                )
+                for it in items
+            ):
+                filas_individuales.extend(items)
+            else:
+                for it in items:
+                    mapa_ean_cats[it["ean"]] = par
+                    resumen["0_tokens"] += 1
         elif fkey in fuzzy:
             par = fuzzy[fkey]
-            if any(_motivo_incoherencia_categoria(str(it.get("nombre") or ""), par[0], par[1]) for it in items):
+            if any(
+                _motivo_incoherencia_categoria(
+                    str(it.get("nombre") or ""), par[0], par[1],
+                    str(it.get("cat1") or ""), str(it.get("cat2") or ""),
+                )
+                for it in items
+            ):
                 filas_individuales.extend(items)
             else:
                 reglas_nuevas_maestro.append(
@@ -238,7 +347,13 @@ def normalizar_categorias_lote(
             ):
                 nc1 = nc1_resuelto
                 nc2 = _canonicalizar_subcat(nc1, v.norm_cat2, arbol)
-                if any(_motivo_incoherencia_categoria(str(it.get("nombre") or ""), nc1, nc2) for it in items):
+                if any(
+                    _motivo_incoherencia_categoria(
+                        str(it.get("nombre") or ""), nc1, nc2,
+                        str(it.get("cat1") or ""), str(it.get("cat2") or ""),
+                    )
+                    for it in items
+                ):
                     filas_individuales.extend(items)
                     continue
                 arbol.setdefault(nc1, [])
@@ -297,15 +412,22 @@ def normalizar_categorias_lote(
             ):
                 nc1 = nc1_resuelto
                 nc2 = _canonicalizar_subcat(nc1, res_f.norm_cat2, arbol)
-                if _motivo_incoherencia_categoria(str(it.get("nombre") or ""), nc1, nc2):
+                if _motivo_incoherencia_categoria(
+                    str(it.get("nombre") or ""), nc1, nc2,
+                    str(it.get("cat1") or ""), str(it.get("cat2") or ""),
+                ):
                     resumen["rechazadas_semantica"] += 1
                     continue
                 mapa_ean_cats[ean] = (nc1, nc2)
                 resumen["gemini_url_fila"] += 1
 
-    nombres_por_ean = {str(f.get("ean") or ""): str(f.get("nombre") or "") for f in filas}
+    filas_por_ean = {str(f.get("ean") or ""): f for f in filas}
     for ean, (nc1, nc2) in list(mapa_ean_cats.items()):
-        if _motivo_incoherencia_categoria(nombres_por_ean.get(ean, ""), nc1, nc2):
+        fila = filas_por_ean.get(ean, {})
+        if _motivo_incoherencia_categoria(
+            str(fila.get("nombre") or ""), nc1, nc2,
+            str(fila.get("cat1") or ""), str(fila.get("cat2") or ""),
+        ):
             mapa_ean_cats.pop(ean, None)
             resumen["rechazadas_semantica"] += 1
 

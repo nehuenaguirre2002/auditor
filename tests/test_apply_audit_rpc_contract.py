@@ -42,6 +42,14 @@ class ApplyAuditRpcContractTests(unittest.TestCase):
                 "norm_cat2": "Galletitas",
                 "presentacion": "500",
                 "unidad": "g",
+                "expected_source": {
+                    "nombre": f"Producto {i}",
+                    "marca": "Marca",
+                    "cat1": "Almacén",
+                    "cat2": "Galletitas",
+                    "url": f"https://example.com/{i}",
+                    "tienda": "test_store",
+                },
             }
             for i in range(301)
         ]
@@ -54,13 +62,17 @@ class ApplyAuditRpcContractTests(unittest.TestCase):
         self.assertEqual(updated, 301)
         self.assertEqual([len(c.params["p_items"]) for c in client.calls], [300, 1])
         expected_keys = {
-            "ean", "marca_norm", "norm_cat1", "norm_cat2", "presentacion", "unidad"
+            "ean", "marca_norm", "norm_cat1", "norm_cat2", "presentacion", "unidad",
+            "expected_source",
         }
         for call in client.calls:
             self.assertEqual(call.name, "aplicar_auditoria_lote")
             self.assertEqual(set(call.params), {"p_items"})
             for item in call.params["p_items"]:
                 self.assertEqual(set(item), expected_keys)
+                self.assertEqual(set(item["expected_source"]), {
+                    "nombre", "marca", "cat1", "cat2", "url", "tienda"
+                })
 
     def test_rejects_unexpected_rpc_return_value(self):
         class InvalidSupabase:
@@ -79,6 +91,14 @@ class ApplyAuditRpcContractTests(unittest.TestCase):
                         "norm_cat2": "Galletitas",
                         "presentacion": "500",
                         "unidad": "g",
+                        "expected_source": {
+                            "nombre": "Producto de prueba",
+                            "marca": "Marca",
+                            "cat1": "Almacén",
+                            "cat2": "Galletitas",
+                            "url": "https://example.com/test",
+                            "tienda": "test_store",
+                        },
                     }]
                 )
 
