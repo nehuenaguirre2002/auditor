@@ -39,7 +39,7 @@ BEGIN
   WHERE p.ean = x.ean
     AND p.auditado IS FALSE
     -- Workers antiguos pueden omitir expected_source durante la transición.
-    -- El worker actualizado siempre lo envía y la base compara todos los campos.
+    -- El worker actualizado siempre lo envía para rechazar resultados obsoletos.
     AND (
       x.expected_source IS NULL
       OR (
@@ -50,6 +50,51 @@ BEGIN
         AND p.cat2 IS NOT DISTINCT FROM (x.expected_source ->> 'cat2')
         AND p.url IS NOT DISTINCT FROM (x.expected_source ->> 'url')
         AND p.tienda IS NOT DISTINCT FROM (x.expected_source ->> 'tienda')
+      )
+    )
+    -- Un producto de cuidado personal no puede terminar en un rubro alimentario.
+    AND NOT (
+      pg_catalog.lower(pg_catalog.btrim(COALESCE(x.norm_cat1, ''))) = ANY (
+        ARRAY[
+          'almacén',
+          'bebidas',
+          'frescos y lácteos',
+          'carnicería y pescadería',
+          'frutas y verduras',
+          'panadería y repostería',
+          'congelados'
+        ]::text[]
+      )
+      AND (
+        pg_catalog.lower(COALESCE(p.cat1, '')) LIKE ANY (
+          ARRAY['%cuidado%', '%dermocosmet%', '%perfumer%', '%higiene personal%']::text[]
+        )
+        OR pg_catalog.lower(COALESCE(p.cat2, '')) LIKE ANY (
+          ARRAY['%cuidado%', '%dermocosmet%', '%perfumer%', '%higiene personal%']::text[]
+        )
+        OR pg_catalog.lower(COALESCE(p.nombre, '')) LIKE ANY (
+          ARRAY[
+            '%facial%',
+            '%labial%',
+            '%protector solar%',
+            '%hidratante facial%',
+            '%hidratante corporal%',
+            '%crema de manos%',
+            '%crema facial%',
+            '%balsamo%',
+            '%bálsamo%',
+            '%dermocosmet%',
+            '%micelar%',
+            '%desodorante%',
+            '%antitranspirante%',
+            '%shampoo%',
+            '%acondicionador%',
+            '%serum%',
+            '%sérum%',
+            '%spf%',
+            '%fps%'
+          ]::text[]
+        )
       )
     );
 
