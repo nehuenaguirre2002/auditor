@@ -44,7 +44,8 @@ jobs:
 
   auditar-normalizar:
     needs: validar-codigo
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.confirmar_escrituras) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]')) }}
+    # En workflow_dispatch siempre ejecutamos el auditor; la casilla solo controla si escribe o hace DRY RUN.
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
