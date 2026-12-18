@@ -63,6 +63,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Validar secretos obligatorios
+        env:
+          SUPABASE_SCRAPERS_URL: ${{ secrets.SUPABASE_SCRAPERS_URL }}
+          SUPABASE_SCRAPERS_KEY: ${{ secrets.SUPABASE_SCRAPERS_KEY }}
+          SUPABASE_MAESTRO_URL: ${{ secrets.SUPABASE_MAESTRO_URL }}
+          SUPABASE_MAESTRO_KEY: ${{ secrets.SUPABASE_MAESTRO_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          missing=0
+          for name in SUPABASE_SCRAPERS_URL SUPABASE_SCRAPERS_KEY SUPABASE_MAESTRO_URL SUPABASE_MAESTRO_KEY GEMINI_API_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Falta configurar el GitHub Actions secret obligatorio: ${name}"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
       - name: Ejecutar Auditor y Normalizador Cloud
         env:
           SUPABASE_SCRAPERS_URL: ${{ secrets.SUPABASE_SCRAPERS_URL }}
