@@ -1,9 +1,8 @@
--- Cuerpo de la función public.aplicar_auditoria_lote(p_items jsonb).
--- La RPC sólo actualiza pendientes y verifica que los campos fuente sigan iguales
--- a los que el auditor leyó antes de consultar Gemini.
--- Si el scraper modifica nombre/marca/categorías/url/tienda durante el lote,
--- la fila no coincide con expected_source y permanece pendiente.
-
+-- Cuerpo de public.aplicar_auditoria_lote(p_items jsonb).
+-- Verifica la huella de fuente para que una actualización concurrente del scraper
+-- no permita persistir una clasificación calculada sobre una versión anterior.
+-- Conserva la defensa semántica: productos de cuidado personal no pueden guardarse
+-- en rubros alimentarios.
 DECLARE
   v_count INTEGER;
 BEGIN
@@ -32,7 +31,7 @@ BEGIN
   WHERE p.ean = x.ean
     AND p.auditado IS FALSE
     -- Workers antiguos pueden omitir expected_source durante la transición.
-    -- El worker actualizado siempre lo envía y la base compara todos los campos.
+    -- El worker actualizado siempre lo envía para rechazar resultados obsoletos.
     AND (
       x.expected_source IS NULL
       OR (
@@ -43,6 +42,51 @@ BEGIN
         AND p.cat2 IS NOT DISTINCT FROM (x.expected_source ->> 'cat2')
         AND p.url IS NOT DISTINCT FROM (x.expected_source ->> 'url')
         AND p.tienda IS NOT DISTINCT FROM (x.expected_source ->> 'tienda')
+      )
+    )
+    -- Un producto de cuidado personal no puede terminar en un rubro alimentario.
+    AND NOT (
+      pg_catalog.lower(pg_catalog.btrim(COALESCE(x.norm_cat1, ''))) = ANY (
+        ARRAY[
+          'almacén',
+          'bebidas',
+          'frescos y lácteos',
+          'carnicería y pescadería',
+          'frutas y verduras',
+          'panadería y repostería',
+          'congelados'
+        ]::text[]
+      )
+      AND (
+        pg_catalog.lower(COALESCE(p.cat1, '')) LIKE ANY (
+          ARRAY['%cuidado%', '%dermocosmet%', '%perfumer%', '%higiene personal%']::text[]
+        )
+        OR pg_catalog.lower(COALESCE(p.cat2, '')) LIKE ANY (
+          ARRAY['%cuidado%', '%dermocosmet%', '%perfumer%', '%higiene personal%']::text[]
+        )
+        OR pg_catalog.lower(COALESCE(p.nombre, '')) LIKE ANY (
+          ARRAY[
+            '%facial%',
+            '%labial%',
+            '%protector solar%',
+            '%hidratante facial%',
+            '%hidratante corporal%',
+            '%crema de manos%',
+            '%crema facial%',
+            '%balsamo%',
+            '%bálsamo%',
+            '%dermocosmet%',
+            '%micelar%',
+            '%desodorante%',
+            '%antitranspirante%',
+            '%shampoo%',
+            '%acondicionador%',
+            '%serum%',
+            '%sérum%',
+            '%spf%',
+            '%fps%'
+          ]::text[]
+        )
       )
     );
 
