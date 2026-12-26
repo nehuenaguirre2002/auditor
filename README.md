@@ -21,7 +21,7 @@ Responsabilidades principales:
 
 | Componente | Responsabilidad |
 |---|---|
-| \`.github/workflows/auditor_cloud.yml\` | Programa la ejecución cada 25 minutos y permite ejecución manual. Instala Python 3.11, inyecta Secrets, ejecuta el worker y guarda los JSON de memoria en Git. |
+| `.github/workflows/auditor_cloud.yml` | Programa una ejecución de respaldo cada 15 minutos, permite ejecución manual y acepta `repository_dispatch` después de la sincronización limpia del scraper autorizado. El manual es DRY RUN por defecto. Instala Python 3.11, inyecta Secrets y ejecuta el worker. |
 | \`main_auditor.py\` | Orquesta la corrida, carga reglas, procesa lotes, arma el payload final, guarda resultados y envía el resumen. |
 | \`core/config.py\` | Lee variables de entorno y, para desarrollo local, carga el archivo \`.env\`. Define modelos Gemini, tamaños de lote y catálogos de valores basura. |
 | \`core/supabase_dual.py\` | Mantiene dos clientes Supabase: origen de scrapers y base maestra. Lee pendientes, carga/guarda reglas, llama la RPC de actualización y almacena estado/código de scrapers. |
@@ -43,11 +43,11 @@ Responsabilidades principales:
 7. Arma un payload con marca, categorías, presentación y unidad, y llama a la RPC \`aplicar_auditoria_lote\` en bloques de 300 elementos.
 8. Calcula métricas por tienda. Si detecta una tasa elevada de datos sucios, puede pedir a Gemini un parche para el scraper y guardarlo en Supabase.
 9. Al terminar, envía un mensaje a Telegram si están configurados el token y el chat.
-10. Si cambiaron los archivos de memoria, el workflow hace commit y push de \`memoria_patrones.json\` y \`sensores_radiografia.json\`.
+10. Los JSON de memoria permanecen en el workspace durante la corrida; con los permisos actuales (`contents: read`) el workflow no los publica ni hace commit/push al repositorio.
 
 ### Tamaños y tiempos configurados
 
-- Frecuencia programada: cada 25 minutos.
+- Frecuencia programada de respaldo: cada 15 minutos. Además, `scraper_sync_completed` puede iniciar una corrida después del cierre limpio y la sincronización a Supabase del repositorio scraper.
 - Límite del job de GitHub Actions: 30 minutos.
 - Duración de procesamiento por defecto: 13 minutos, reservando aproximadamente 65 segundos para el cierre.
 - Productos leídos por ronda: 1.200 por defecto.
@@ -63,9 +63,9 @@ El repositorio es un worker backend. No se encontraron endpoints de login, contr
 
 ### GitHub Actions
 
-El workflow declara \`permissions: contents: write\` porque al final puede subir los JSON de memoria al repositorio. \`actions/checkout\` utiliza el token de ejecución de GitHub Actions para el checkout y deja credenciales disponibles para el \`git push\` del job.
+El workflow declara `permissions: contents: read`. No necesita permiso de escritura sobre el repositorio porque no publica los JSON de memoria ni hace commits. El checkout usa el token de ejecución de GitHub Actions con permisos de solo lectura.
 
-El código Python no lee ni administra ese token. No se observa un Personal Access Token hardcodeado en el repositorio. Conviene conservar permisos mínimos y evitar ampliar el permiso del workflow si no es necesario.
+El `repository_dispatch` de producción solo se acepta cuando `source_repo` coincide exactamente con `nehuenaguirre1997-blip/scraper-normalizador-cloud-test`, el evento es `scraper_sync_completed` y el payload contiene `confirmar_escrituras: true`. El token que envía ese evento debe guardarse como `AUDITOR_DISPATCH_TOKEN` en el repositorio scraper; para un fine-grained PAT, GitHub requiere permiso de repositorio `Contents: write` sobre `nehuenaguirre2002/auditor`. No se almacena el token en este repositorio.
 
 ### Supabase Scrapers y Supabase Maestro
 
@@ -301,9 +301,9 @@ El autoreparador modifica el archivo Python dentro del runner y puede reintentar
 
 **Archivos:** workflow y \`core/supabase_dual.py\`.
 
-El workflow se programa cada 25 minutos, pero no declara un grupo \`concurrency\`. La lectura obtiene filas con \`auditado = false\` sin que el código visible las reclame o bloquee atómicamente antes de procesarlas. Si dos corridas se solapan, pueden procesar las mismas filas, duplicar llamadas a Gemini o competir por los mismos registros.
+El workflow declara `concurrency: auditor-normalizador-cloud` con `cancel-in-progress: false`, por lo que GitHub serializa ejecuciones activas y evita cancelar una auditoría en curso. Sin embargo, la lectura sigue obteniendo filas con `auditado = false` sin reclamarlas atómicamente en Supabase. La serialización del workflow reduce el riesgo dentro de este repositorio, pero no protege frente a otro worker que escriba en la misma cola ni sustituye un lease durable.
 
-**Recomendación:** agregar serialización en GitHub Actions y, principalmente, un mecanismo de claim/lease atómico en Supabase con estado, vencimiento y recuperación de trabajos abandonados. La protección debe existir en la base, no solamente en el workflow.
+**Recomendación pendiente:** evaluar un mecanismo de claim/lease atómico en Supabase con estado, vencimiento y recuperación de trabajos abandonados, conservando la protección de `expected_source` al aplicar los resultados.
 
 #### AUD-21 — Los mapas usan EAN como identificador único
 

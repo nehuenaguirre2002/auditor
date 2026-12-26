@@ -6,6 +6,8 @@ on:
   pull_request:
   schedule:
     - cron: "*/15 * * * *"
+  repository_dispatch:
+    types: [scraper_sync_completed]
   workflow_dispatch:
     inputs:
       confirmar_escrituras:
@@ -45,7 +47,7 @@ jobs:
   auditar-normalizar:
     needs: validar-codigo
     # En workflow_dispatch siempre ejecutamos el auditor; la casilla solo controla si escribe o hace DRY RUN.
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]')) }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]')) || (github.event_name == 'repository_dispatch' && github.event.action == 'scraper_sync_completed' && github.event.client_payload.source_repo == 'nehuenaguirre1997-blip/scraper-normalizador-cloud-test' && github.event.client_payload.confirmar_escrituras == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -92,8 +94,8 @@ jobs:
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          AUDITOR_DRY_RUN: ${{ (github.event_name == 'schedule' || inputs.confirmar_escrituras || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]'))) && 'false' || 'true' }}
-          AUDITOR_ALLOW_WRITES: ${{ (github.event_name == 'schedule' || inputs.confirmar_escrituras || (github.event.head_commit.message != null && contains(github.event.head_commit.message, '[start-normalization-now]'))) && 'true' || 'false' }}
+          AUDITOR_DRY_RUN: ${{ (github.event_name == 'schedule' || inputs.confirmar_escrituras || (github.event_name == 'push' && contains(github.event.head_commit.message, '[start-normalization-now]')) || (github.event_name == 'repository_dispatch' && github.event.action == 'scraper_sync_completed' && github.event.client_payload.source_repo == 'nehuenaguirre1997-blip/scraper-normalizador-cloud-test' && github.event.client_payload.confirmar_escrituras == true)) && 'false' || 'true' }}
+          AUDITOR_ALLOW_WRITES: ${{ (github.event_name == 'schedule' || inputs.confirmar_escrituras || (github.event.head_commit.message != null && contains(github.event.head_commit.message, '[start-normalization-now]')) || (github.event_name == 'repository_dispatch' && github.event.action == 'scraper_sync_completed' && github.event.client_payload.source_repo == 'nehuenaguirre1997-blip/scraper-normalizador-cloud-test' && github.event.client_payload.confirmar_escrituras == true)) && 'true' || 'false' }}
           FILAS_POR_RONDA: '1200'
           AUDITOR_MAX_RONDAS: '0'
           AUDITOR_PERSISTIR_REGLAS: 'true'
